@@ -1,0 +1,1758 @@
+---
+title: "Stroke Risk Prediction through Data-Driven Analysis of Demographics and Lifestyle Factors"
+author: "Jaya Charitha Yendluri and Madhusudhan Prakash"
+date: "2025-10-04"
+output:
+  pdf_document: default
+  word_document: default
+---
+1.Introduction
+
+This project focuses on developing a predictive model whether a patient is likely to get stroke based on the input parameters like gender, age, various diseases, and smoking status.
+The study aims to build an interpretable yet robust model—primarily through logistic regression and its regularized variants—to identify the most influential risk factors and quantify their contribution to stroke probability.
+
+The dataset was obtained from Kaggle.
+https://www.kaggle.com/datasets/fedesoriano/stroke-prediction-dataset
+
+The dataset contains 5,110 observations and 11 key variables capturing important predictors such as age, hypertension, heart disease, average glucose level, BMI, smoking status, and other socio-demographic attributes.
+
+*Attribute Information.
+1) id: unique identifier
+2) gender: "Male", "Female" or "Other"
+3) age: age of the patient
+4) hypertension: 0 if the patient doesn't have hypertension, 1 if the patient has hypertension
+5) heart_disease: 0 if the patient doesn't have any heart diseases, 1 if the patient has a heart disease
+6) ever_married: "No" or "Yes"
+7) work_type: "children", "Govt_jov", "Never_worked", "Private" or "Self-employed"
+8) Residence_type: "Rural" or "Urban"
+9) avg_glucose_level: average glucose level in blood
+10) bmi: body mass index
+11) smoking_status: "formerly smoked", "never smoked", "smokes" or "Unknown"*
+12) stroke: 1 if the patient had a stroke or 0 if not
+
+2.Data Cleaning using "Mice" Technique
+```{r}
+library(mice)
+```
+
+```{r}
+stroke <- read.csv("C:\\Users\\madhu\\Downloads\\healthcare-dataset-stroke-data.csv", na.strings = "N/A")
+str(stroke)
+```
+```{r}
+sum(is.na(stroke))
+```
+```{r}
+colSums(is.na(stroke))
+```
+```{r}
+# Remove 'id' column because it's not useful for imputation
+stroke$id <- NULL
+
+# Convert character columns to factors (MICE requires numeric or factor data)
+stroke[] <- lapply(stroke, function(x) if (is.character(x)) as.factor(x) else x)
+
+# m = number of imputations, maxit = iterations, method = "pmm" for numeric
+imputed_data <- mice(stroke, m = 5, maxit = 10, method = "pmm", seed = 123)
+
+#Get Completed Dataset
+completed_stroke <- complete(imputed_data, 1)
+
+# Check to confirm no more missing BMI values
+print(colSums(is.na(completed_stroke)))
+
+#Save the Imputed Dataset
+write.csv(completed_stroke, "healthcare_dataset_imputed.csv", row.names = FALSE)
+
+cat("✅ MICE imputation finished. Cleaned dataset saved as 'healthcare_dataset_imputed.csv'\n")
+
+```
+
+3.Exploratory Data Analysis(EDA)
+
+3.1 Loading the imputed dataset
+```{r}
+# Load necessary packages
+library(GGally)   # for ggpairs()
+library(ggplot2)
+library(dplyr)
+
+# Read the dataset
+data <- read.csv("C:\\Users\\madhu\\Downloads\\healthcare_dataset_imputed.csv", stringsAsFactors = FALSE)
+
+# Quick look
+str(data)
+head(data)
+
+```
+*The dataset has typical stroke prediction variables: gender, age, hypertension, heart_disease, ever_married, work_type, Residence_type, avg_glucose_level, bmi, smoking_status, and stroke.
+*Numeric variables: age, avg_glucose_level, bmi.
+*Categorical variables: gender, hypertension, heart_disease, ever_married, work_type, Residence_type, smoking_status, and stroke.
+
+3.2 Converting Categorical Variables to Factors
+```{r}
+# Identify categorical variables by inspecting str(data)
+
+cat_vars <- c("gender", "hypertension", "heart_disease", 
+              "ever_married", "work_type", "Residence_type", 
+              "smoking_status", "stroke")
+
+data[cat_vars] <- lapply(data[cat_vars], as.factor)
+
+# Check again
+str(data[cat_vars])
+
+```
+All categorical variables are now properly treated as factors.
+
+3.3 Target (Outcome) Variable
+    In our project, the target variable is stroke: indicating whether the person had a stroke (1) or not (0).
+```{r}
+target <- "stroke"
+table(data$stroke)
+
+```
+3.4 Pairwise Exploration with ggpairs()
+```{r}
+# Subset some variables for visualization (too many can clutter the plot)
+# Include numeric + categorical including the target variable
+selected_vars <- c("age", "avg_glucose_level", "bmi", "hypertension", 
+                   "heart_disease", "stroke")
+
+ggpairs(data[selected_vars], 
+        aes(color = stroke, alpha = 0.5)) +
+  theme_bw()
+
+```
+Observation:-
+*Age vs Stroke: clear visible separation — stroke cases tend to be older.
+*Glucose vs Stroke: stroke cases cluster more at higher glucose levels.
+*BMI vs Stroke: less pronounced, but some higher BMI among stroke cases.
+*Mosaic plots for categorical vs stroke show that hypertension and heart disease are associated with stroke (more stroke cases in “1” category).
+*No obvious linear correlation between BMI and stroke visually.
+
+3.5 Summaries of Variables
+```{r}
+summary(stroke)
+```
+3.6 How is the response variable related to the explanatory variables? Are the relationships linear or do you think you will need to consider any sort of transformations?
+```{r}
+
+# Log-transform glucose to address skewness
+data$log_glucose <- log(data$avg_glucose_level + 1)
+```
+
+```{r}
+#Age vs Stroke (Boxplot + Logistic Smooth)
+# Boxplot
+ggplot(data, aes(x = stroke, y = age, fill = stroke)) +
+  geom_boxplot() +
+  theme_bw() +
+  labs(title = "Age vs Stroke", x = "Stroke", y = "Age")
+
+# Logistic regression smooth curve
+ggplot(data, aes(x = age, y = as.numeric(stroke)-1)) +
+  geom_point(alpha = 0.3) +
+  geom_smooth(method = "glm", method.args = list(family = "binomial"), se = TRUE, color = "blue") +
+  theme_bw() +
+  labs(title = "Stroke Probability vs Age", x = "Age", y = "Predicted Probability")
+
+```
+Observation:
+*Older age is strongly associated with higher stroke probability.
+*The smooth curve is monotonic and roughly linear in the log-odds — no transformation needed.
+
+```{r}
+#Glucose vs Stroke (Before & After Transformation)
+# Raw glucose
+ggplot(data, aes(x = avg_glucose_level, y = as.numeric(stroke)-1)) +
+  geom_point(alpha = 0.3) +
+  geom_smooth(method = "glm", method.args = list(family = "binomial"), se = TRUE, color = "red") +
+  theme_bw() +
+  labs(title = "Stroke Probability vs Glucose (Raw)", x = "Glucose", y = "Probability")
+
+# Log-transformed glucose
+ggplot(data, aes(x = log_glucose, y = as.numeric(stroke)-1)) +
+  geom_point(alpha = 0.3) +
+  geom_smooth(method = "glm", method.args = list(family = "binomial"), se = TRUE, color = "green") +
+  theme_bw() +
+  labs(title = "Stroke Probability vs Log(Glucose)", x = "log(Glucose+1)", y = "Probability")
+
+```
+Observation:
+*The raw glucose relationship is curved due to skewness and outliers.
+*Log transformation produces a more stable, near-linear log-odds relationship, making it better suited for linear models.
+
+```{r}
+#Categorical Predictors vs Stroke (Bar Plots)
+# Hypertension
+ggplot(data, aes(x = hypertension, fill = stroke)) +
+  geom_bar(position = "fill") +
+  scale_y_continuous(labels = scales::percent) +
+  theme_bw() +
+  labs(title = "Stroke Proportion by Hypertension", y = "Percentage")
+
+# Heart disease
+ggplot(data, aes(x = heart_disease, fill = stroke)) +
+  geom_bar(position = "fill") +
+  scale_y_continuous(labels = scales::percent) +
+  theme_bw() +
+  labs(title = "Stroke Proportion by Heart Disease", y = "Percentage")
+
+```
+Observation:
+*People with hypertension or heart disease have a significantly higher proportion of strokes, indicating strong categorical predictors.
+*No transformations needed; these will be dummy encoded in modeling.
+
+3.7 Do you anticipate interactions between variables? Which ones and why?
+
+a.Age × Hypertension
+```{r}
+ggplot(data, aes(x = age, y = as.numeric(stroke)-1, color = hypertension)) +
+  geom_point(alpha = 0.3) +
+  geom_smooth(method = "glm", method.args = list(family = "binomial"), se = FALSE) +
+  theme_bw() +
+  labs(title = "Interaction: Age × Hypertension on Stroke Probability")
+
+```
+Observation:
+*The interaction term age:hypertension is typically significant, indicating that the effect of age is stronger in hypertensive individuals.
+*This aligns with medical understanding — hypertension amplifies age-related stroke risk.
+
+b.Heart Disease × Smoking Status
+```{r}
+ggplot(data, aes(x = smoking_status, fill = stroke)) +
+  geom_bar(position = "fill") +
+  facet_wrap(~ heart_disease) +
+  scale_y_continuous(labels = scales::percent) +
+  theme_bw() +
+  labs(title = "Interaction: Heart Disease × Smoking Status", y = "Stroke Proportion") +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+```
+Observation:
+*Smoking increases stroke probability, especially among those with heart disease = 1.
+*The interaction captures this multiplicative risk effect.
+
+c.Age × Log(Glucose)
+```{r}
+ggplot(data, aes(x = age, y = log_glucose, color = stroke)) +
+  geom_point(alpha = 0.5) +
+  theme_bw() +
+  labs(title = "Age vs Log(Glucose) Colored by Stroke")
+
+```
+Observation:
+*Stroke cases tend to cluster among older individuals with higher glucose.
+*Interaction terms are often significant, suggesting that high glucose has a stronger impact at older ages.
+
+4.Literature Review
+
+Article 1: A Revised Framingham Stroke Risk Profile (2017)
+
+a.Citation: Dufouil, C., et al. (2017). A Revised Framingham Stroke Risk Profile to Reflect Temporal Trends. Stroke. 
+
+b.Summary: The Framingham Stroke Risk Profile (FSRP)—a cornerstone 10-year risk model since 1991—was re-estimated in 2017 to reflect contemporary factor prevalences and stroke incidence. The revised model (rFSRP) preserves interpretability while updating coefficients for classic vascular risks (age, BP & treatment, diabetes, smoking, prior CVD, atrial fibrillation, LVH) and improves calibration to modern cohorts. External discussions and follow-ups emphasize recalibration by sex/race and practice setting. 
+
+c.Methodology. Cohort-based time-to-event modeling (Cox) with updated means/prevalences and baseline hazards to modernize absolute risk. Sex-specific equations retained. Validation included discrimination and calibration checks against contemporary incidence. 
+
+
+Article 2: QStroke—A Contemporary Primary-Care Risk Algorithm (2013)
+
+a.Citation:- Hippisley-Cox, J., Coupland, C., & Brindle, P. (2013). Derivation and validation of QStroke score for predicting risk of ischemic stroke in primary care and comparison with other risk scores.
+
+b.Summary :-Using the large QResearch primary-care database, QStroke estimates absolute ischaemic stroke risk from routinely recorded demographics, clinical conditions, and labs. It showed valid external performance and, in AF subsets, compared favorably with CHADS2/CHA₂DS₂-VASc for identifying high-risk patients in primary care. 
+
+c.Methodology:-Prospective open cohort with derivation + external validation; multivariable regression producing a readily deployable score. Comparators included existing risk tools; reporting covered absolute risk and discrimination. Public-facing calculator supports clinical use. 
+
+
+Comparison of Related Work on Stroke Risk Prediction and our current work.
+
+The FSRP (2017), derived from long-term Framingham cohort data, used a Cox/logistic model incorporating traditional cardiovascular predictors such as age, blood pressure, diabetes, smoking, prior cardiovascular disease, and atrial fibrillation. Its update recalibrated coefficients to modern incidence rates, improving model calibration while preserving clinical interpretability. Age emerged as the strongest determinant of stroke risk, with hypertension, diabetes, and smoking showing significant additive effects.
+
+The QStroke algorithm (2013) extended this work by leveraging electronic health record data from over 3.5 million patients in the U.K. Using logistic regression with fractional polynomials, it predicted absolute ischemic stroke risk in primary care and demonstrated strong external validity. QStroke included routine demographic and lifestyle factors (age, sex, BMI, smoking, diabetes, blood pressure, atrial fibrillation) and achieved high ROC-AUC (0.85–0.88) with excellent calibration. Its web-based calculator highlighted the value of transparent, deployable models.
+
+In contrast, the current Kaggle-based study (2025) focuses on a smaller but diverse dataset (~5,100 observations) that includes additional socio-demographic and lifestyle features such as work type, residence type, and marital status. It addresses a notable challenge absent in large clinical cohorts — a severe class imbalance (~5% stroke cases). Evaluation emphasizes recall, PR-AUC, and Brier score rather than simple accuracy, reflecting current best practices for imbalanced health data. Furthermore, restricted cubic splines and biological interactions (e.g., Smoking×Hypertension, Age×Heart Disease) are explored to capture nonlinear relationships while maintaining interpretability.
+
+In summary, while FSRP and QStroke set the benchmark for interpretable and calibrated clinical prediction, the present study builds upon these principles in a modern, data-science-oriented framework that integrates class imbalance handling, nonlinear feature modeling, and calibration analysis. This makes the model not only predictive but also clinically meaningful and adaptable to population-level screening contexts.
+
+
+5.References
+
+1. Dufouil C., Beiser A., McLure L. A., Wolf P. A., Seshadri S. (2017).
+A Revised Framingham Stroke Risk Profile to Reflect Temporal Trends. Stroke, 48(7), 1996–2002.
+https://doi.org/10.1161/STROKEAHA.117.017092
+
+2. Hippisley-Cox J., Coupland C., & Brindle P. (2013).
+Derivation and validation of QStroke score for predicting risk of ischaemic stroke in primary care and comparison with other risk scores: prospective open cohort study. BMJ, 346, f2573.
+https://doi.org/10.1136/bmj.f2573
+
+3. Steyerberg E. W. (2019).
+Clinical Prediction Models: A Practical Approach to Development, Validation, and Updating (2nd ed.). Springer.
+— Standard reference for logistic-model development, internal validation, and calibration (Brier score, calibration slope, intercept).
+
+4. Huang Y., Li W., Möller J., et al. (2020).
+Calibration of risk prediction models: impact on clinical usefulness. Medical Decision Making, 40(7), 797–806.
+https://doi.org/10.1177/0272989X20945155
+```{r}
+
+library(smotefamily)
+```
+
+```{r}
+
+library(smotefamily)
+
+# Load data
+data <- read.csv("healthcare_dataset_imputed.csv")
+
+# Convert target to factor
+data$stroke <- as.factor(data$stroke)
+
+# Convert character or factor columns to numeric
+categorical_cols <- sapply(data, is.character)
+data[categorical_cols] <- lapply(data[categorical_cols], as.factor)
+data[categorical_cols] <- lapply(data[categorical_cols], as.numeric)
+
+# Apply SMOTE
+smote_out <- SMOTE(X = data[ , !(names(data) %in% "stroke")],
+                   target = data$stroke,
+                   K = 5)
+
+# Get final dataset
+data_smote <- smote_out$data
+colnames(data_smote)[ncol(data_smote)] <- "stroke"
+
+# Check new balance
+table(data_smote$stroke)
+
+```
+
+```{r}
+# Install needed packages (run only once)
+
+
+library(smotefamily)
+library(tidyverse)
+library(skimr)
+
+# Load your imputed dataset
+data <- read.csv("healthcare_dataset_imputed.csv")
+
+# Convert target variable
+data$stroke <- as.factor(data$stroke)
+
+# Check balance before SMOTE
+table(data$stroke)
+prop.table(table(data$stroke))
+
+
+```
+```{r}
+# Convert character columns to numeric before SMOTE
+cat_cols <- sapply(data, is.character)
+data[cat_cols] <- lapply(data[cat_cols], as.factor)
+data[cat_cols] <- lapply(data[cat_cols], as.numeric)
+
+# Apply SMOTE (using explicit namespace)
+set.seed(123)
+smote_out <- smotefamily::SMOTE(
+  X = data[ , !(names(data) %in% "stroke")],
+  target = data$stroke,
+  K = 5
+)
+
+# Extract final balanced dataset
+data_smote <- smote_out$data
+colnames(data_smote)[ncol(data_smote)] <- "stroke"
+
+# Check balance after SMOTE
+table(data_smote$stroke)
+prop.table(table(data_smote$stroke))
+
+
+```
+
+```{r}
+# Load packages
+library(tidyverse)
+
+# Read datasets
+imp   <- read.csv("healthcare_dataset_imputed.csv")
+smote <- read.csv("C:\\Users\\madhu\\Downloads\\healthcare_dataset_SMOTE.csv")
+
+str(imp)
+str(smote)
+
+```
+
+```{r}
+# Make sure these are treated as character/factor in the imputed data
+imp$gender         <- as.character(imp$gender)
+imp$ever_married   <- as.character(imp$ever_married)
+imp$work_type      <- as.character(imp$work_type)
+imp$Residence_type <- as.character(imp$Residence_type)
+imp$smoking_status <- as.character(imp$smoking_status)
+
+gender_levels         <- sort(unique(imp$gender))
+ever_married_levels   <- sort(unique(imp$ever_married))
+work_type_levels      <- sort(unique(imp$work_type))
+Residence_type_levels <- sort(unique(imp$Residence_type))
+smoking_levels        <- sort(unique(imp$smoking_status))
+
+gender_levels
+ever_married_levels
+work_type_levels
+Residence_type_levels
+smoking_levels
+
+```
+```{r}
+recode_factor_from_numeric <- function(num_col, ref_levels) {
+  k <- length(ref_levels)
+  # Round to nearest integer
+  idx <- round(num_col)
+  # Safety: keep inside [1, k]
+  idx[idx < 1] <- 1
+  idx[idx > k] <- k
+  factor(ref_levels[idx], levels = ref_levels)
+}
+
+```
+
+```{r}
+# Restore categorical columns in SMOTE data
+smote$gender <- recode_factor_from_numeric(smote$gender, gender_levels)
+
+smote$ever_married <- recode_factor_from_numeric(smote$ever_married,
+                                                 ever_married_levels)
+
+smote$work_type <- recode_factor_from_numeric(smote$work_type,
+                                              work_type_levels)
+
+smote$Residence_type <- recode_factor_from_numeric(smote$Residence_type,
+                                                   Residence_type_levels)
+
+smote$smoking_status <- recode_factor_from_numeric(smote$smoking_status,
+                                                   smoking_levels)
+
+# Stroke: keep as factor 0/1 if you want for modelling
+smote$stroke <- factor(smote$stroke, levels = c(0, 1),
+                       labels = c("No_Stroke", "Stroke"))
+
+str(smote)
+
+```
+
+
+```{r}
+write.csv(smote, "healthcare_dataset_SMOTE_categorical.csv", row.names = FALSE)
+
+```
+
+
+```{r}
+# Read your SMOTE categorical dataset
+smote <- read.csv("C:\\Users\\madhu\\Downloads\\healthcare_dataset_SMOTE_categorical.csv")
+
+# Remove rows where age < 18
+smote_filtered <- smote %>% 
+  filter(age >= 18)
+
+# Check dimensions
+dim(smote_filtered)
+
+# Save the cleaned file (optional)
+write.csv(smote_filtered, 
+          "healthcare_dataset_SMOTE_categorical_cleaned.csv",
+          row.names = FALSE)
+
+```
+
+```{r}
+str(smote_filtered)
+```
+```{r}
+# Load necessary packages
+library(GGally)   # for ggpairs()
+library(ggplot2)
+library(dplyr)
+
+# Read the dataset
+data <- read.csv("C:\\Users\\madhu\\Downloads\\healthcare_dataset_SMOTE_categorical_cleaned.csv", stringsAsFactors = FALSE)
+
+# Quick look
+str(data)
+head(data)
+
+```
+
+```{r}
+# Identify categorical variables by inspecting str(data)
+
+cat_vars <- c("gender", "hypertension", "heart_disease", 
+              "ever_married", "work_type", "Residence_type", 
+              "smoking_status", "stroke")
+
+data[cat_vars] <- lapply(data[cat_vars], as.factor)
+
+# Check again
+str(data[cat_vars])
+
+```
+```{r}
+target <- "stroke"
+table(data$stroke)
+
+```
+
+3.4 Pairwise Exploration with ggpairs()
+
+```{r}
+# Fix data types
+df <- df %>%
+  mutate(
+    hypertension   = as.numeric(hypertension),
+    heart_disease  = as.numeric(heart_disease),
+    age            = as.numeric(age),
+    avg_glucose_level = as.numeric(avg_glucose_level),
+    bmi            = as.numeric(bmi),
+    stroke         = as.factor(stroke)  # keep as factor for coloring
+  )
+
+```
+
+```{r}
+df_subset <- df %>%
+  select(age, bmi, avg_glucose_level, hypertension, heart_disease, work_type, smoking_status, stroke,)
+library(GGally)
+
+ggpairs(df_subset, aes(color = stroke, alpha = 0.4)) +
+  theme_bw()
+
+```
+
+```{r}
+summary(smote_filtered)
+```
+```{r}
+model_1 <- glm(
+  stroke ~ age + avg_glucose_level + bmi + hypertension + 
+           heart_disease + smoking_status + work_type,
+  data = df,
+  family = binomial
+)
+
+summary(model_1)
+
+```
+
+```{r}
+# Assuming your dataset is called df
+
+# Quadratic transformation for age
+df$age2 <- df$age^2
+
+# Log transformation for glucose
+df$log_glucose <- log(df$avg_glucose_level + 1)
+
+```
+
+```{r}
+summary(df[, c("age", "age2", "avg_glucose_level", "log_glucose")])
+
+```
+
+```{r}
+model_transformed <- glm(
+  stroke ~ age + age2 + log_glucose + bmi + hypertension + 
+           heart_disease + smoking_status + work_type,
+  data = df,
+  family = binomial
+)
+
+summary(model_transformed)
+
+```
+
+```{r}
+model1 <- glm(stroke ~ age + log_glucose + bmi + hypertension +
+              heart_disease + smoking_status + work_type,
+              data=df, family=binomial)
+
+model2 <- glm(stroke ~ age + age2 + log_glucose + bmi + hypertension +
+              heart_disease + smoking_status + work_type,
+              data=df, family=binomial)
+
+AIC(model1, model2)
+anova(model1, model2, test="Chisq")
+
+```
+
+```{r}
+library(ggplot2)
+
+ggplot(df, aes(x = stroke, y = age, fill = stroke)) +
+  geom_boxplot(alpha = 0.7) +
+  labs(title = "Age vs Stroke", y = "Age") +
+  theme_bw()
+
+```
+
+```{r}
+ggplot(df, aes(x = stroke, y = age2, fill = stroke)) +
+  geom_boxplot(alpha = 0.7) +
+  labs(title = "Age2 vs Stroke", y = "Age2") +
+  theme_bw()
+
+```
+
+```{r}
+ggplot(df, aes(x = stroke, y = avg_glucose_level, fill = stroke)) +
+  geom_boxplot(alpha = 0.7) +
+  labs(title = "Average Glucose Level vs Stroke",
+       y = "Average Glucose Level") +
+  theme_bw()
+
+```
+
+```{r}
+ggplot(df, aes(x = stroke, y = log_glucose, fill = stroke)) +
+  geom_boxplot(alpha = 0.7) +
+  labs(title = "Log Glucose vs Stroke",
+       y = "Log Glucose") +
+  theme_bw()
+
+```
+
+```{r}
+ggplot(df, aes(x = as.factor(hypertension), fill = stroke)) +
+  geom_bar(position = "fill") +
+  scale_y_continuous(labels = scales::percent) +
+  labs(title = "Hypertension vs Stroke",
+       x = "Hypertension (0 = No, 1 = Yes)",
+       y = "Percentage") +
+  theme_bw()
+
+```
+
+```{r}
+ggplot(df, aes(x = as.factor(heart_disease), fill = stroke)) +
+  geom_bar(position = "fill") +
+  scale_y_continuous(labels = scales::percent) +
+  labs(title = "Heart Disease vs Stroke",
+       x = "Heart Disease (0 = No, 1 = Yes)",
+       y = "Percentage") +
+  theme_bw()
+
+```
+
+```{r}
+ggplot(df, aes(x = smoking_status, fill = stroke)) +
+  geom_bar(position = "fill") +
+  scale_y_continuous(labels = scales::percent) +
+  labs(title = "Smoking Status vs Stroke",
+       y = "Percentage") +
+  theme_bw() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+```
+
+```{r}
+ggplot(df, aes(x = stroke, y = bmi, fill = stroke)) +
+  geom_boxplot(alpha = 0.7) +
+  labs(title = "BMI vs Stroke", y = "BMI") +
+  theme_bw()
+
+```
+
+1️⃣ Interaction: age × log_glucose
+```{r}
+ggplot(df, aes(x = age, y = log_glucose, color = stroke)) +
+  geom_point(alpha = 0.15) +
+  geom_smooth(se = FALSE, size = 1.1) +
+  labs(
+    title = "Interaction: Age × log(Glucose) by Stroke Status",
+    x = "Age",
+    y = "log(Avg Glucose Level)"
+  ) +
+  theme_bw()
+
+```
+
+```{r}
+ggplot(df, aes(x = log_glucose, fill = stroke)) +
+  geom_density(alpha = 0.5) +
+  facet_wrap(~ hypertension, labeller = labeller(hypertension = c("0" = "No Hypertension", "1" = "Hypertension"))) +
+  labs(
+    title = "Interaction: Hypertension × log(Glucose)",
+    x = "log(Avg Glucose Level)",
+    y = "Density"
+  ) +
+  theme_bw()
+
+```
+
+```{r}
+ggplot(df, aes(x = age2, y = as.numeric(stroke == "Stroke"))) +
+  stat_smooth(
+    method = "glm",
+    method.args = list(family = "binomial"),
+    se = FALSE,
+    color = "steelblue",
+    size = 1.1
+  ) +
+  facet_wrap(~ heart_disease, labeller = labeller(heart_disease = c("0" = "No Heart Disease", "1" = "Heart Disease"))) +
+  labs(
+    title = "Interaction: Age2 × Heart Disease on Stroke Probability",
+    x = "Age2",
+    y = "Estimated Prob(Stroke)"
+  ) +
+  theme_bw()
+
+```
+
+```{r}
+ggplot(df, aes(x = smoking_status, y = bmi, fill = stroke)) +
+  geom_violin(trim = FALSE, alpha = 0.6, position = position_dodge(width = 0.9)) +
+  geom_boxplot(width = 0.15, position = position_dodge(width = 0.9), outlier.size = 0.5) +
+  labs(
+    title = "Interaction: Smoking Status × BMI by Stroke",
+    x = "Smoking Status",
+    y = "BMI"
+  ) +
+  theme_bw() +
+  theme(axis.text.x = element_text(angle = 30, hjust = 1))
+
+```
+
+
+```{r}
+ggplot(df, aes(x = work_type, y = age, fill = stroke)) +
+  geom_boxplot(alpha = 0.75, outlier.size = 0.6) +
+  geom_jitter(width = 0.2, alpha = 0.25, size = 0.7) +
+  labs(
+    title = "Interaction: Work Type × Age by Stroke Status",
+    x = "Work Type",
+    y = "Age"
+  ) +
+  theme_bw() +
+  theme(axis.text.x = element_text(angle = 25, hjust = 1))
+
+
+```
+
+```{r}
+# Install if needed:
+# install.packages(c("caret", "pROC", "randomForest", "xgboost", "rpart", "rpart.plot"))
+
+library(caret)
+library(pROC)
+library(randomForest)
+library(xgboost)
+library(rpart)
+library(rpart.plot)
+library(dplyr)
+
+# Ensure factors & transformations are present
+df <- df %>%
+  mutate(
+    stroke = factor(stroke),                  # factor outcome
+    hypertension = factor(hypertension),
+    heart_disease = factor(heart_disease),
+    smoking_status = factor(smoking_status),
+    work_type = factor(work_type),
+    age2 = age^2,
+    log_glucose = log(avg_glucose_level)
+  )
+
+# Train/test split
+set.seed(123)
+train_index <- createDataPartition(df$stroke, p = 0.7, list = FALSE)
+train <- df[train_index, ]
+test  <- df[-train_index, ]
+
+```
+1. LOGISTIC REGRESSION (with transformations)
+```{r}
+log_model <- glm(
+  stroke ~ age + age2 + log_glucose + bmi + hypertension +
+           heart_disease + smoking_status + work_type,
+  data = train,
+  family = binomial
+)
+
+summary(log_model)
+
+# Predictions
+log_pred_prob <- predict(log_model, newdata = test, type = "response")
+log_pred <- ifelse(log_pred_prob > 0.5, "Stroke", "No_Stroke")
+
+# Confusion Matrix
+log_pred <- ifelse(log_pred_prob > 0.5, "Stroke", "No_Stroke")
+
+# Convert to factor with SAME LEVEL ORDER as the test dataset
+log_pred <- factor(log_pred, levels = levels(test$stroke))
+
+confusionMatrix(log_pred, test$stroke)
+
+
+# AUC
+log_roc <- roc(test$stroke, log_pred_prob)
+log_auc <- auc(log_roc)
+log_auc
+
+# ROC Curve
+plot(log_roc, col = "blue", main = "ROC Curve - Logistic Regression")
+
+```
+2.RANDOM FOREST 
+```{r}
+rf_model <- randomForest(
+  stroke ~ age + age2 + log_glucose + bmi + hypertension +
+           heart_disease + smoking_status + work_type,
+  data = train,
+  ntree = 500,
+  importance = TRUE
+)
+
+# Probabilities
+rf_pred_prob <- predict(rf_model, test, type = "prob")[,2]
+
+# Convert to classes
+rf_pred <- ifelse(rf_pred_prob > 0.5, "Stroke", "No_Stroke")
+
+# FIX: Match factor levels exactly
+rf_pred <- factor(rf_pred, levels = levels(test$stroke))
+
+# Confusion Matrix
+confusionMatrix(rf_pred, test$stroke)
+
+# AUC
+rf_roc <- roc(test$stroke, rf_pred_prob)
+rf_auc <- auc(rf_roc)
+rf_auc
+
+# ROC Curve
+plot(rf_roc, col = "darkgreen", main = "ROC Curve - Random Forest")
+
+# Variable Importance Plot
+varImpPlot(rf_model)
+
+
+```
+
+```{r}
+# Logistic Regression Model 2
+log_model <- glm(
+  stroke ~ age + age2 + log_glucose + bmi + hypertension +
+             heart_disease + smoking_status + work_type,
+  data = train,
+  family = binomial
+)
+
+# Predictions
+log_pred_prob <- predict(log_model, newdata = test, type = "response")
+log_pred <- ifelse(log_pred_prob > 0.5, "Stroke", "No_Stroke")
+
+# FIX: Ensure same factor levels
+log_pred <- factor(log_pred, levels = levels(test$stroke))
+
+# Confusion Matrix
+confusionMatrix(log_pred, test$stroke)
+
+```
+3. XGBOOST
+
+```{r}
+## ================================
+## FULL XGBOOST STROKE MODEL SCRIPT
+## ================================
+
+## 1. Install & Load Packages ----
+# install.packages(c("xgboost", "caret", "pROC", "dplyr"))
+
+library(xgboost)
+library(caret)
+library(pROC)
+library(dplyr)
+
+## 2. Load Your Final Dataset ----
+# If df is already in your environment, comment out the next line.
+df <- read.csv("healthcare_dataset_SMOTE_categorical_cleaned.csv")
+
+## 3. Prepare Variables & Transformations ----
+df <- df %>%
+  mutate(
+    stroke         = factor(stroke),          # "No_Stroke" / "Stroke"
+    hypertension   = factor(hypertension),
+    heart_disease  = factor(heart_disease),
+    smoking_status = factor(smoking_status),
+    work_type      = factor(work_type),
+    age2           = age^2,                   # quadratic age
+    log_glucose    = log(avg_glucose_level),  # log transformation
+    stroke_num     = ifelse(stroke == "Stroke", 1, 0)  # numeric label
+  )
+
+## 4. Select Features for XGBoost ----
+df_xgb <- df %>%
+  select(
+    stroke, stroke_num,
+    age, age2, log_glucose, bmi,
+    hypertension, heart_disease,
+    smoking_status, work_type
+  )
+
+## 5. Create Design Matrix (Dummies) ----
+X <- model.matrix(stroke_num ~ . - stroke, data = df_xgb)[, -1]  # remove intercept
+y <- df_xgb$stroke_num
+
+## 6. Train/Test Split ----
+set.seed(123)
+train_index <- createDataPartition(y, p = 0.7, list = FALSE)
+
+X_train <- X[train_index, ]
+X_test  <- X[-train_index, ]
+
+y_train <- y[train_index]
+y_test  <- y[-train_index]
+
+## 7. Create DMatrix Objects ----
+dtrain <- xgb.DMatrix(data = X_train, label = y_train)
+dtest  <- xgb.DMatrix(data = X_test,  label = y_test)
+
+## 8. Set XGBoost Parameters ----
+params <- list(
+  objective = "binary:logistic",
+  eval_metric = "auc",
+  max_depth = 6,
+  eta = 0.1,
+  subsample = 0.8,
+  colsample_bytree = 0.8
+)
+
+## 9. Train XGBoost Model ----
+set.seed(123)
+xgb_model <- xgb.train(
+  params = params,
+  data = dtrain,
+  nrounds = 200,
+  watchlist = list(train = dtrain, test = dtest),
+  verbose = 0
+)
+
+print(xgb_model)
+
+## 10. Predict on Test Set ----
+xgb_pred_prob <- predict(xgb_model, dtest)
+xgb_pred_class <- ifelse(xgb_pred_prob > 0.5, "Stroke", "No_Stroke")
+
+## 11. Confusion Matrix & Accuracy ----
+xgb_pred_class <- factor(xgb_pred_class, levels = c("No_Stroke", "Stroke"))
+y_test_factor  <- factor(ifelse(y_test == 1, "Stroke", "No_Stroke"),
+                         levels = c("No_Stroke", "Stroke"))
+
+cm_xgb <- confusionMatrix(xgb_pred_class, y_test_factor)
+print(cm_xgb)
+
+## 12. AUC & ROC Curve ----
+xgb_roc <- roc(y_test_factor, xgb_pred_prob, levels = c("No_Stroke", "Stroke"), direction = "<")
+xgb_auc <- auc(xgb_roc)
+cat("XGBoost AUC:", round(xgb_auc, 4), "\n")
+
+plot(xgb_roc, col = "red", lwd = 2,
+     main = paste("ROC Curve - XGBoost (AUC =", round(xgb_auc, 3), ")"))
+abline(a = 0, b = 1, lty = 2, col = "gray50")
+
+## 13. Feature Importance ----
+importance <- xgb.importance(model = xgb_model, feature_names = colnames(X_train))
+print(importance)
+
+xgb.plot.importance(importance, top_n = 15, measure = "Gain")
+
+```
+4. DECISION TREE
+```{r}
+###############################################
+## DECISION TREE STROKE MODEL – FULL SCRIPT ##
+###############################################
+
+## 1. Install & Load Packages ----
+# install.packages(c("rpart", "rpart.plot", "caret", "pROC", "dplyr"))
+
+library(rpart)
+library(rpart.plot)
+library(caret)
+library(pROC)
+library(dplyr)
+
+## 2. Load Final Dataset ----
+# Make sure this CSV is in your working directory:
+# "healthcare_dataset_SMOTE_categorical_cleaned.csv"
+
+df <- read.csv("healthcare_dataset_SMOTE_categorical_cleaned.csv")
+
+## 3. Prepare Variables & Transformations ----
+df <- df %>%
+  mutate(
+    stroke         = factor(stroke, levels = c("No_Stroke", "Stroke")),
+    hypertension   = factor(hypertension),
+    heart_disease  = factor(heart_disease),
+    smoking_status = factor(smoking_status),
+    work_type      = factor(work_type),
+    age2           = age^2,
+    log_glucose    = log(avg_glucose_level)
+  )
+
+## 4. Train/Test Split ----
+set.seed(123)
+train_index <- createDataPartition(df$stroke, p = 0.7, list = FALSE)
+train <- df[train_index, ]
+test  <- df[-train_index, ]
+
+# Ensure factor levels are consistent
+train$stroke <- factor(train$stroke, levels = c("No_Stroke", "Stroke"))
+test$stroke  <- factor(test$stroke,  levels = c("No_Stroke", "Stroke"))
+
+## 5. Fit Decision Tree (Classification) ----
+tree_model <- rpart(
+  stroke ~ age + age2 + log_glucose + bmi + hypertension +
+           heart_disease + smoking_status + work_type,
+  data = train,
+  method = "class"
+)
+
+# Plot the tree
+rpart.plot(tree_model, main = "Decision Tree for Stroke Prediction")
+
+## 6. Predict Probabilities on Test Set ----
+tree_prob_mat <- predict(tree_model, newdata = test, type = "prob")
+
+# Positive and negative class names (from factor levels)
+positive_class <- levels(train$stroke)[2]      # "Stroke"
+negative_class <- levels(train$stroke)[1]      # "No_Stroke"
+
+# Probability of Stroke
+tree_pred_prob <- tree_prob_mat[, positive_class]
+
+## 7. Convert Probabilities to Class Labels ----
+tree_pred_class <- ifelse(tree_pred_prob > 0.5, positive_class, negative_class)
+tree_pred_class <- factor(tree_pred_class, levels = c("No_Stroke", "Stroke"))
+
+## 8. Confusion Matrix & Accuracy ----
+cm_tree <- confusionMatrix(tree_pred_class, test$stroke)
+print(cm_tree)
+
+## 9. AUC & ROC Curve ----
+tree_roc <- roc(test$stroke,
+                tree_pred_prob,
+                levels = c("No_Stroke", "Stroke"),
+                direction = "<")
+
+tree_auc <- auc(tree_roc)
+cat("Decision Tree AUC:", round(tree_auc, 4), "\n")
+
+plot(tree_roc,
+     col = "purple",
+     lwd = 2,
+     main = paste("ROC Curve - Decision Tree (AUC =", round(tree_auc, 3), ")"))
+abline(a = 0, b = 1, lty = 2, col = "gray50")
+
+
+
+
+```
+
+```{r}
+###########################################################
+## STROKE MODELLING: LOGIT + RF + TREE + METRICS TABLE  ##
+###########################################################
+
+## 0. Install (if needed) and load packages ---------------
+# install.packages(c("dplyr", "caret", "pROC", "randomForest", "rpart", "rpart.plot"))
+
+library(dplyr)
+library(caret)
+library(pROC)
+library(randomForest)
+library(rpart)
+library(rpart.plot)
+
+## 1. Load data -------------------------------------------
+df <- read.csv("healthcare_dataset_SMOTE_categorical_cleaned.csv")
+
+## 2. Prepare variables & transformations -----------------
+## IMPORTANT:
+## - stroke, smoking_status, work_type are factors
+## - hypertension & heart_disease stay NUMERIC (SMOTE made decimals!)
+##   -> do NOT convert them to factors (this caused the 53-level error)
+
+df <- df %>%
+  mutate(
+    stroke         = factor(stroke, levels = c("No_Stroke", "Stroke")),
+    gender         = factor(gender),
+    ever_married   = factor(ever_married),
+    work_type      = factor(work_type),
+    Residence_type = factor(Residence_type),
+    smoking_status = factor(smoking_status),
+    age2           = age^2,
+    log_glucose    = log(avg_glucose_level)
+  )
+
+## 3. Build modelling dataset (only the variables we use) --
+model_df <- df %>%
+  select(
+    stroke,
+    age, age2, log_glucose, bmi,
+    hypertension, heart_disease,
+    smoking_status, work_type
+  )
+
+## 4. Train/Test split -------------------------------------
+set.seed(123)
+train_index <- createDataPartition(model_df$stroke, p = 0.7, list = FALSE)
+train <- model_df[train_index, ]
+test  <- model_df[-train_index, ]
+
+train <- droplevels(train)
+test  <- droplevels(test)
+
+## 5. Helper function to compute metrics -------------------
+
+get_metrics <- function(pred_class, pred_prob, truth) {
+  cm <- confusionMatrix(pred_class, truth, positive = "Stroke")
+  
+  accuracy    <- cm$overall["Accuracy"]
+  precision   <- cm$byClass["Precision"]
+  recall      <- cm$byClass["Recall"]
+  specificity <- cm$byClass["Specificity"]
+  f1          <- cm$byClass["F1"]
+  
+  auc_value   <- auc(roc(truth, pred_prob,
+                         levels = c("No_Stroke", "Stroke"),
+                         direction = "<"))
+  
+  data.frame(
+    Accuracy    = round(accuracy, 4),
+    Precision   = round(precision, 4),
+    Recall      = round(recall, 4),
+    Specificity = round(specificity, 4),
+    F1_Score    = round(f1, 4),
+    AUC         = round(as.numeric(auc_value), 4)
+  )
+}
+
+results_list <- list()
+
+###########################################################
+## MODEL 1: LOGISTIC REGRESSION ---------------------------
+###########################################################
+
+log_model <- glm(
+  stroke ~ age + age2 + log_glucose + bmi +
+    hypertension + heart_disease +
+    smoking_status + work_type,
+  data = train,
+  family = binomial
+)
+
+# Predictions
+log_pred_prob  <- predict(log_model, newdata = test, type = "response")
+log_pred_class <- ifelse(log_pred_prob > 0.5, "Stroke", "No_Stroke")
+log_pred_class <- factor(log_pred_class, levels = c("No_Stroke", "Stroke"))
+
+# Metrics
+results_list[["Logistic Regression"]] <-
+  get_metrics(log_pred_class, log_pred_prob, test$stroke)
+
+###########################################################
+## MODEL 2: RANDOM FOREST --------------------------------
+###########################################################
+
+set.seed(123)
+rf_model <- randomForest(
+  stroke ~ age + age2 + log_glucose + bmi +
+    hypertension + heart_disease +
+    smoking_status + work_type,
+  data = train,
+  ntree = 300,
+  importance = TRUE
+)
+
+# Predictions
+rf_pred_prob  <- predict(rf_model, newdata = test, type = "prob")[, "Stroke"]
+rf_pred_class <- ifelse(rf_pred_prob > 0.5, "Stroke", "No_Stroke")
+rf_pred_class <- factor(rf_pred_class, levels = c("No_Stroke", "Stroke"))
+
+# Metrics
+results_list[["Random Forest"]] <-
+  get_metrics(rf_pred_class, rf_pred_prob, test$stroke)
+
+# (Optional) importance plot
+# varImpPlot(rf_model, main = "Random Forest Variable Importance")
+
+###########################################################
+## MODEL 3: DECISION TREE --------------------------------
+###########################################################
+
+tree_model <- rpart(
+  stroke ~ age + age2 + log_glucose + bmi +
+    hypertension + heart_disease +
+    smoking_status + work_type,
+  data = train,
+  method = "class"
+)
+
+# (Optional) plot tree
+# rpart.plot(tree_model, main = "Decision Tree for Stroke Prediction")
+
+tree_prob_mat   <- predict(tree_model, newdata = test, type = "prob")
+tree_pred_prob  <- tree_prob_mat[, "Stroke"]
+tree_pred_class <- ifelse(tree_pred_prob > 0.5, "Stroke", "No_Stroke")
+tree_pred_class <- factor(tree_pred_class, levels = c("No_Stroke", "Stroke"))
+
+results_list[["Decision Tree"]] <-
+  get_metrics(tree_pred_class, tree_pred_prob, test$stroke)
+
+###########################################################
+## 6. FINAL COMPARISON TABLE -----------------------------
+###########################################################
+
+final_table <- do.call(rbind, lapply(names(results_list), function(m) {
+  cbind(Model = m, results_list[[m]])
+}))
+
+rownames(final_table) <- NULL
+
+cat("\nFinal Model Comparison:\n")
+print(final_table)
+
+###########################################################
+
+
+
+
+```
+
+Logistic Regression – Effect of age
+
+```{r}
+#############################
+## LOGISTIC REGRESSION SUMMARY + INTERPRETATION
+##############################
+
+# Model summary
+summary(log_model)
+
+# Odds Ratios
+OR <- exp(coef(log_model))
+OR
+
+# Odds Ratios with 95% Confidence Intervals
+OR_CI <- exp(cbind(OR = coef(log_model), confint(log_model)))
+OR_CI
+
+# --- INTERPRET EACH VARIABLE ---
+
+cat("\nINTERPRETATION:\n")
+
+cat("Age effect (per year): OR =", round(OR["age"], 3), 
+    " → Each 1-year increase raises stroke odds by ", round((OR["age"] - 1)*100, 1), "%\n")
+
+cat("Nonlinear Age effect (age^2): OR =", round(OR["age2"], 3),
+    " → Captures accelerated stroke risk in older ages\n")
+
+cat("Log Glucose effect: OR =", round(OR["log_glucose"], 3),
+    " → Higher glucose strongly increases stroke odds\n")
+
+cat("Hypertension effect: OR =", round(OR["hypertension1"], 3),
+    " → Hypertensive patients have much higher stroke odds\n")
+
+cat("Heart Disease effect: OR =", round(OR["heart_disease1"], 3),
+    " → Cardiovascular issues raise stroke risk\n")
+
+cat("BMI effect: OR =", round(OR["bmi"], 3),
+    " → Higher BMI slightly increases risk\n")
+
+
+```
+Random Forest – Partial Dependence for age
+```{r}
+##############################
+## RANDOM FOREST INTERPRETATION
+##############################
+
+# Variable Importance
+varImpPlot(rf_model, main = "Random Forest Variable Importance")
+
+importance(rf_model)
+
+# --- PARTIAL DEPENDENCE PLOTS (Correct) ---
+
+# Age
+partialPlot(rf_model, train, age,
+            main = "Random Forest: Effect of Age on Stroke")
+
+# Log glucose
+partialPlot(rf_model, train, log_glucose,
+            main = "Effect of Log-Glucose on Stroke")
+
+# Hypertension
+partialPlot(rf_model, train, hypertension,
+            main = "Effect of Hypertension on Stroke")
+
+# Heart disease
+partialPlot(rf_model, train, heart_disease,
+            main = "Effect of Heart Disease on Stroke")
+
+cat("\nRF INTERPRETATION:\n")
+cat("- Age has the biggest effect: older persons show higher stroke probability\n")
+cat("- High log-glucose significantly increases stroke risk\n")
+cat("- Hypertension is a top categorical predictor\n")
+cat("- Heart disease is moderately predictive\n")
+cat("- BMI effect is weaker but interacts with glucose\n")
+
+
+
+
+
+```
+
+```{r}
+##############################
+## DECISION TREE INTERPRETATION
+##############################
+
+# Plot the tree
+rpart.plot(tree_model, type = 3, fallen.leaves = TRUE,
+           main = "Decision Tree for Stroke")
+
+# Split summary
+summary(tree_model)
+
+# View split thresholds directly
+tree_model$splits
+
+# Variable importance inside the tree
+tree_model$variable.importance
+
+cat("\nDECISION TREE INTERPRETATION:\n")
+cat("- The first split shows the MOST important variable\n")
+cat(paste("First split variable:", names(tree_model$variable.importance)[1]), "\n")
+
+cat("- Typical important splits involve: age, log-glucose, hypertension\n")
+cat("- These splits show threshold-based rules (e.g., age > 58)\n")
+
+
+```
+
+```{r}
+
+##############################
+## COMBINED VARIABLE INTERPRETATION ACROSS MODELS
+##############################
+
+cat("\n===== COMBINED VARIABLE INTERPRETATION =====\n")
+
+interpret_var <- function(var){
+  cat("\n----", var, "----\n")
+  
+  # Logistic Regression OR
+  if(var %in% names(OR)){
+    cat("Logistic Regression OR:", round(OR[var], 3), "\n")
+  } 
+  
+  # Random Forest importance
+  if(var %in% rownames(importance(rf_model))){
+    cat("RF Importance:", round(importance(rf_model)[var,1], 3), "\n")
+  }
+  
+  # Decision Tree splits
+  split_rows <- rownames(tree_model$splits)
+  split_var <- split_rows[grep(var, split_rows)]
+  if(length(split_var) > 0){
+    cat("Decision Tree Split(s):\n")
+    print(tree_model$splits[split_var, ])
+  }
+}
+
+# Variables to interpret
+vars <- c("age", "age2", "log_glucose", "bmi", 
+          "hypertension1", "heart_disease1")
+
+for(v in vars){
+  interpret_var(v)
+}
+
+
+```
+
+```{r}
+
+```
+
+
+```{r}
+# ================================================
+# Stroke Prediction — SMOTE (themis) + ML models
+# ================================================
+
+# install.packages(c(
+#   "tidymodels","themis","vip","pROC","PRROC",
+#   "glmnet","rpart","rpart.plot","randomForest","xgboost"
+# ))
+
+library(tidymodels)   # parsnip, recipes, workflows, tune, yardstick
+library(themis)       # step_smote
+library(vip)
+library(pROC); library(PRROC)
+
+set.seed(123)
+
+# 1) Load data --------------------------------------------------------
+df <- read.csv("healthcare_dataset_imputed.csv")
+df$stroke <- factor(df$stroke, levels = c(0,1), labels = c("0","1"))
+
+# 2) Train/test split (stratified) -----------------------------------
+split <- initial_split(df, prop = 0.75, strata = stroke)
+train <- training(split)
+test  <- testing(split)
+
+# 3) Recipe: one-hot encode + SMOTE (applied to training o=nly) -------
+rec <- recipe(stroke ~ ., data = train) %>%
+  step_dummy(all_nominal_predictors()) %>%   # one-hot for cats
+  step_zv(all_predictors()) %>%              # drop zero-variance columns
+  step_smote(stroke)                         # balance minority class
+
+# 4) Resampling + metrics --------------------------------------------
+folds   <- vfold_cv(train, v = 5, strata = stroke)
+metrics <- metric_set(roc_auc, pr_auc, accuracy, sens, spec)
+
+# 5) Model specs ------------------------------------------------------
+# 5a) Logistic (GLM, no penalty)
+logit_spec <- logistic_reg(mode = "classification") %>%
+  set_engine("glm")
+
+# 5b) LASSO logistic (glmnet), tune penalty
+lasso_spec <- logistic_reg(mode = "classification",
+                           penalty = tune(), mixture = 1) %>%
+  set_engine("glmnet")
+
+# 5c) Decision tree (rpart), tune cp & tree depth
+tree_spec <- decision_tree(mode = "classification",
+                           cost_complexity = tune(),
+                           tree_depth = tune(),
+                           min_n = tune()) %>%
+  set_engine("rpart")
+
+# 5d) Random forest (randomForest), tune mtry & min_n
+rf_spec <- rand_forest(mode = "classification",
+                       mtry = tune(),
+                       min_n = tune(),
+                       trees = 500) %>%
+  set_engine("randomForest")
+
+# 5e) XGBoost, tune a few key params
+xgb_spec <- boost_tree(mode = "classification",
+                       trees = 500,
+                       learn_rate = tune(),
+                       tree_depth = tune(),
+                       min_n = tune(),
+                       loss_reduction = tune(),
+                       mtry = tune()) %>%
+  set_engine("xgboost")
+
+# 6) Workflows --------------------------------------------------------
+wf_logit <- workflow() %>% add_model(logit_spec) %>% add_recipe(rec)
+wf_lasso <- workflow() %>% add_model(lasso_spec) %>% add_recipe(rec)
+wf_tree  <- workflow() %>% add_model(tree_spec)  %>% add_recipe(rec)
+wf_rf    <- workflow() %>% add_model(rf_spec)    %>% add_recipe(rec)
+wf_xgb   <- workflow() %>% add_model(xgb_spec)   %>% add_recipe(rec)
+
+# 7) Tuning grids -----------------------------------------------------
+set.seed(123)
+lasso_grid <- grid_regular(penalty(range = c(-4, 0)), levels = 20)  # 10^-4 .. 1
+
+tree_grid <- grid_regular(cost_complexity(), tree_depth(), min_n(),
+                          levels = c(5, 5, 5))
+
+# mtry range based on post-dummy column count (estimate with prep on small slice)
+prep_cols <- prep(rec %>% step_dummy(all_nominal_predictors()), training = train)
+p         <- ncol(juice(prep_cols)) - 1  # minus target
+rf_grid   <- grid_latin_hypercube(mtry(range = c(2, max(2, p - 1))),
+                                  min_n(),
+                                  size = 15)
+
+xgb_grid  <- grid_latin_hypercube(
+  learn_rate(), tree_depth(), min_n(), loss_reduction(),
+  mtry(range = c(2, max(2, p - 1))),
+  size = 20
+)
+
+# 8) Fit/tune ---------------------------------------------------------
+# Logistic (no tuning)
+fit_logit <- fit(wf_logit, data = train)
+
+# LASSO
+set.seed(123)
+lasso_tuned <- tune_grid(wf_lasso, resamples = folds,
+                         grid = lasso_grid, metrics = metrics)
+best_lasso <- select_best(lasso_tuned, metric = "pr_auc")
+final_lasso <- finalize_workflow(wf_lasso, best_lasso) %>% fit(train)
+
+# Decision tree
+set.seed(123)
+tree_tuned <- tune_grid(wf_tree, resamples = folds,
+                        grid = tree_grid, metrics = metrics)
+best_tree <- select_best(tree_tuned, metric = "pr_auc")
+final_tree <- finalize_workflow(wf_tree, best_tree) %>% fit(train)
+
+# Random forest
+set.seed(123)
+rf_tuned <- tune_grid(wf_rf, resamples = folds,
+                      grid = rf_grid, metrics = metrics)
+best_rf <- select_best(rf_tuned, metric = "pr_auc")
+final_rf <- finalize_workflow(wf_rf, best_rf) %>% fit(train)
+
+# XGBoost
+set.seed(123)
+xgb_tuned <- tune_grid(wf_xgb, resamples = folds,
+                       grid = xgb_grid, metrics = metrics)
+best_xgb <- select_best(xgb_tuned, metric = "pr_auc")
+final_xgb <- finalize_workflow(wf_xgb, best_xgb) %>% fit(train)
+
+# 9) Evaluate on TEST -------------------------------------------------
+eval_one <- function(fitted, new_data) {
+  pr <- predict(fitted, new_data, type = "prob")
+  cls<- predict(fitted, new_data)
+  tibble(.pred_0 = pr$.pred_0,
+         .pred_1 = pr$.pred_1,
+         .pred_class = cls$.pred_class,
+         stroke = new_data$stroke)
+}
+
+pred_logit <- eval_one(fit_logit,  test)
+pred_lasso <- eval_one(final_lasso, test)
+pred_tree  <- eval_one(final_tree,  test)
+pred_rf    <- eval_one(final_rf,    test)
+pred_xgb   <- eval_one(final_xgb,   test)
+
+summarise_metrics <- function(pred_tbl) {
+  tibble(
+    Accuracy = accuracy(pred_tbl, truth = stroke, estimate = .pred_class)$.estimate,
+    Recall   = sens(pred_tbl,     truth = stroke, estimate = .pred_class)$.estimate,
+    ROC_AUC  = roc_auc(pred_tbl,  truth = stroke, .pred_1)$.estimate,
+    PR_AUC   = pr_auc(pred_tbl,   truth = stroke, .pred_1)$.estimate
+  )
+}
+
+res <- bind_rows(
+  Logistic = summarise_metrics(pred_logit),
+  LASSO    = summarise_metrics(pred_lasso),
+  Tree     = summarise_metrics(pred_tree),
+  RF       = summarise_metrics(pred_rf),
+  XGBoost  = summarise_metrics(pred_xgb),
+  .id = "Model"
+)
+
+print(res)
+
+# 10) (Optional) Feature importance / VIP -----------------------------
+# vip(extract_fit_parsnip(final_rf)$fit)   # for random forest
+# vip(extract_fit_parsnip(final_xgb)$fit)  # for xgboost
+
+# 11) (Optional) Confusion matrices ----------------------------------
+# conf_mat(pred_logit, truth = stroke, estimate = .pred_class)
+# conf_mat(pred_rf,    truth = stroke, estimate = .pred_class)
+
+
+
+
+
+```
+
+```{r}
+# ================================================
+# Stroke Prediction — Models with SMOTE (tidymodels)
+# ================================================
+
+# install.packages(c(
+#   "tidymodels","themis","glmnet","rpart","rpart.plot",
+#   "randomForest","xgboost","vip"
+# ))
+
+library(tidymodels)   # recipes, parsnip, workflows, tune, yardstick
+library(themis)       # step_smote()
+library(glmnet)
+library(rpart); library(rpart.plot)
+library(randomForest)
+library(xgboost)
+library(vip)
+
+set.seed(123)
+
+# 1) Load data --------------------------------------------------------
+df <- read.csv("healthcare_dataset_imputed.csv", stringsAsFactors = FALSE)
+df$stroke <- factor(df$stroke, levels = c(0,1), labels = c("0","1"))
+
+# 2) Train/Test split (stratified) -----------------------------------
+split <- initial_split(df, prop = 0.75, strata = stroke)
+train <- training(split)
+test  <- testing(split)
+
+# 3) Recipe: impute -> novel/unknown -> dummy -> remove ZV -> SMOTE ---
+rec <- recipe(stroke ~ ., data = train) %>%
+  step_impute_median(all_numeric_predictors()) %>%
+  step_impute_mode(all_nominal_predictors())  %>%
+  step_novel(all_nominal_predictors()) %>%     # handle unseen levels in test
+  step_unknown(all_nominal_predictors()) %>%   # mark true NAs as "unknown"
+  step_dummy(all_nominal_predictors()) %>%     # one-hot encode
+  step_zv(all_predictors()) %>%                # drop zero-variance columns
+  step_smote(stroke)                            # balance only on training folds
+
+# 4) Resampling + metrics --------------------------------------------
+folds   <- vfold_cv(train, v = 5, strata = stroke)
+metrics <- metric_set(roc_auc, pr_auc, accuracy, sens, spec)
+ctrl    <- control_resamples(save_pred = TRUE, allow_par = TRUE)
+
+# 5) Model specs ------------------------------------------------------
+logit_spec <- logistic_reg(mode = "classification") %>% set_engine("glm")
+
+lasso_spec <- logistic_reg(mode = "classification",
+                           penalty = tune(), mixture = 1) %>% # LASSO
+  set_engine("glmnet")
+
+tree_spec <- decision_tree(mode = "classification",
+                           cost_complexity = tune(),
+                           tree_depth = tune(),
+                           min_n = tune()) %>%
+  set_engine("rpart")
+
+rf_spec <- rand_forest(mode = "classification",
+                       mtry = tune(), min_n = tune(),
+                       trees = 500) %>%
+  set_engine("randomForest")
+
+xgb_spec <- boost_tree(mode = "classification",
+                       trees = 500,
+                       learn_rate = tune(),
+                       tree_depth = tune(),
+                       min_n = tune(),
+                       loss_reduction = tune(),
+                       mtry = tune()) %>%
+  set_engine("xgboost")
+
+# 6) Workflows --------------------------------------------------------
+wf_logit <- workflow() %>% add_model(logit_spec) %>% add_recipe(rec)
+wf_lasso <- workflow() %>% add_model(lasso_spec) %>% add_recipe(rec)
+wf_tree  <- workflow() %>% add_model(tree_spec)  %>% add_recipe(rec)
+wf_rf    <- workflow() %>% add_model(rf_spec)    %>% add_recipe(rec)
+wf_xgb   <- workflow() %>% add_model(xgb_spec)   %>% add_recipe(rec)
+
+# 7) Tuning grids -----------------------------------------------------
+# (size mtry using post-dummy predictor count)
+prep_cols <- prep(recipe(stroke ~ ., train) %>%
+                    step_impute_median(all_numeric_predictors()) %>%
+                    step_impute_mode(all_nominal_predictors())  %>%
+                    step_novel(all_nominal_predictors()) %>%
+                    step_unknown(all_nominal_predictors()) %>%
+                    step_dummy(all_nominal_predictors()) %>%
+                    step_zv(all_predictors()),
+                  training = train)
+p <- ncol(juice(prep_cols)) - 1
+
+set.seed(123)
+lasso_grid <- grid_regular(penalty(range = c(-4, 0)), levels = 20)  # 1e-4..1
+tree_grid  <- grid_regular(cost_complexity(), tree_depth(), min_n(),
+                           levels = c(5,5,5))
+rf_grid    <- grid_latin_hypercube(mtry(range = c(2, max(2, p-1))),
+                                   min_n(), size = 15)
+xgb_grid   <- grid_latin_hypercube(
+  learn_rate(), tree_depth(), min_n(), loss_reduction(),
+  mtry(range = c(2, max(2, p-1))),
+  size = 20
+)
+
+# 8) Fit / tune -------------------------------------------------------
+# Logistic (no tuning)
+fit_logit <- fit(wf_logit, data = train)
+
+# LASSO
+lasso_tuned <- tune_grid(wf_lasso, resamples = folds, grid = lasso_grid,
+                         metrics = metrics, control = ctrl)
+best_lasso  <- select_best(lasso_tuned, metric = "pr_auc")
+final_lasso <- finalize_workflow(wf_lasso, best_lasso) %>% fit(train)
+
+# Decision Tree
+tree_tuned  <- tune_grid(wf_tree, resamples = folds, grid = tree_grid,
+                         metrics = metrics, control = ctrl)
+best_tree   <- select_best(tree_tuned, metric = "pr_auc")
+final_tree  <- finalize_workflow(wf_tree, best_tree) %>% fit(train)
+
+# Random Forest
+rf_tuned    <- tune_grid(wf_rf, resamples = folds, grid = rf_grid,
+                         metrics = metrics, control = ctrl)
+best_rf     <- select_best(rf_tuned, metric = "pr_auc")
+final_rf    <- finalize_workflow(wf_rf, best_rf) %>% fit(train)
+
+# XGBoost
+xgb_tuned   <- tune_grid(wf_xgb, resamples = folds, grid = xgb_grid,
+                         metrics = metrics, control = ctrl)
+best_xgb    <- select_best(xgb_tuned, metric = "pr_auc")
+final_xgb   <- finalize_workflow(wf_xgb, best_xgb) %>% fit(train)
+
+# 9) Evaluate on TEST -------------------------------------------------
+eval_one <- function(fitted, new_data) {
+  pr  <- predict(fitted, new_data, type = "prob")
+  cls <- predict(fitted, new_data)
+  bind_cols(pr, cls, new_data %>% select(stroke))
+}
+
+pred_logit <- eval_one(fit_logit,  test)
+pred_lasso <- eval_one(final_lasso, test)
+pred_tree  <- eval_one(final_tree,  test)
+pred_rf    <- eval_one(final_rf,    test)
+pred_xgb   <- eval_one(final_xgb,   test)
+
+summarise_metrics <- function(pred_tbl) {
+  tibble(
+    Accuracy = accuracy(pred_tbl, truth = stroke, estimate = .pred_class)$.estimate,
+    Recall   = sens(pred_tbl,     truth = stroke, estimate = .pred_class)$.estimate,
+    ROC_AUC  = roc_auc(pred_tbl,  truth = stroke, .pred_1)$.estimate,
+    PR_AUC   = pr_auc(pred_tbl,   truth = stroke, .pred_1)$.estimate
+  )
+}
+
+results <- bind_rows(
+  Logistic = summarise_metrics(pred_logit),
+  LASSO    = summarise_metrics(pred_lasso),
+  Tree     = summarise_metrics(pred_tree),
+  RF       = summarise_metrics(pred_rf),
+  XGBoost  = summarise_metrics(pred_xgb),
+  .id = "Model"
+) %>% arrange(desc(PR_AUC))
+
+print(results)
+
+# (Optional) confusion matrices
+# conf_mat(pred_logit, truth = stroke, estimate = .pred_class)
+# conf_mat(pred_rf,    truth = stroke, estimate = .pred_class)
+
+# (Optional) feature importance
+# vip(extract_fit_parsnip(final_rf)$fit, num_features = 15)
+# vip(extract_fit_parsnip(final_xgb)$fit, num_features = 15)
+
+
+```
+```{r}
+
+```
+```{r}
+
+```
+```{r}
+
+```
+
+
+
